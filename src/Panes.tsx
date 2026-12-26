@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import type { LayoutNode, PaneNode, SplitNode, Tab } from './layout';
+import { IconClose, IconFile, IconGlobe, IconTerminal } from './Icons';
 
 export interface PaneActions {
   activatePane: (paneId: string) => void;
@@ -142,14 +143,22 @@ function PaneView({ pane, active, actions }: { pane: PaneNode; active: boolean; 
             onDragEnd={onDragEnd}
           >
             <span className="tab-kind">
-              {tab.kind === 'terminal' ? '❯' : tab.kind === 'editor' ? '▢' : tab.kind === 'browser' ? '◉' : '±'}
+              {tab.kind === 'terminal' ? (
+                <IconTerminal size={12} />
+              ) : tab.kind === 'editor' ? (
+                <IconFile size={12} />
+              ) : tab.kind === 'browser' ? (
+                <IconGlobe size={12} />
+              ) : (
+                '±'
+              )}
             </span>
-            <span>
+            <span className="tab-label">
               {tab.title}
               {tab.kind === 'editor' && tab.dirty ? ' ●' : ''}
             </span>
             <button
-              className="icon"
+              className="tab-close"
               draggable={false}
               title="Close tab"
               onClick={(e) => {
@@ -157,7 +166,7 @@ function PaneView({ pane, active, actions }: { pane: PaneNode; active: boolean; 
                 actions.closeTab(tab.id);
               }}
             >
-              ×
+              <IconClose size={11} />
             </button>
           </div>
         ))}

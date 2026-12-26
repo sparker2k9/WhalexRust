@@ -571,7 +571,16 @@ impl BotStore {
         role: &str,
         text: &str,
     ) -> Result<BotChats, String> {
-        let text = text.trim();
+        let (text, needs) = if role == "assistant" {
+            extract_needs_you(text)
+        } else {
+            (text.trim().to_string(), Vec::new())
+        };
+        let text = if text.trim().is_empty() && !needs.is_empty() {
+            format!("Needs you: {}", needs[0].0)
+        } else {
+            text.trim().to_string()
+        };
         if text.is_empty() {
             return Err("message is empty".to_string());
         }
@@ -599,6 +608,9 @@ impl BotStore {
         });
         chat.updated_at = now;
         write_chats(&path, &chats)?;
+        for (title, body) in needs {
+            let _ = self.add_item(id, &title, &body, Some(chat_id.to_string()));
+        }
         Ok(chats)
     }
 
@@ -718,6 +730,31 @@ impl BotStore {
         }
         counts
     }
+}
+
+fn extract_needs_you(text: &str) -> (String, Vec<(String, String)>) {
+    let mut needs = Vec::new();
+    let mut kept: Vec<&str> = Vec::new();
+    for raw in text.lines() {
+        let trimmed = raw.trim();
+        let parsed = trimmed
+            .strip_prefix("[[needs-you:")
+            .and_then(|rest| rest.strip_suffix("]]"));
+        if let Some(inner) = parsed {
+            let mut parts = inner.splitn(2, '|');
+            let title = parts.next().unwrap_or("").trim();
+            let body = parts.next().unwrap_or("").trim();
+            if !title.is_empty() && needs.len() < 5 {
+                needs.push((
+                    title.chars().take(120).collect(),
+                    body.chars().take(4000).collect(),
+                ));
+                continue;
+            }
+        }
+        kept.push(raw);
+    }
+    (kept.join("\n").trim().to_string(), needs)
 }
 
 fn skills_path(home: &Path) -> PathBuf {
@@ -980,7 +1017,7 @@ fn memory_seed() -> String {
 
 fn agents_md(bot: &Bot) -> String {
     format!(
-        "# {}\n\nYou are {}, a bot that runs in Whale. This folder is your home.\n\n- SOUL.md says who you are and how you work. Change it only when your owner asks.\n- MEMORY.md is your memory: one line per fact, details in memory/<topic>.md.\n- Skill notes are in skills/<name>.md; read the one that fits the task.\n\nWhale writes this file, CLAUDE.md and bot.json; edits to them are replaced.\n",
+        "# {}\n\nYou are {}, a bot that runs in Whale. This folder is your home.\n\n- SOUL.md says who you are and how you work. Change it only when your owner asks.\n- MEMORY.md is your memory: one line per fact, details in memory/<topic>.md.\n- Skill notes are in skills/<name>.md; read the one that fits the task.\n- To ask your owner for a decision, write a line [[needs-you: short title | details]] in your reply. Whale moves it into their Needs you list.\n\nWhale writes this file, CLAUDE.md and bot.json; edits to them are replaced.\n",
         bot.name, bot.name
     )
 }
@@ -1426,6 +1463,40 @@ mod tests {
         let skills = reopened.set_skill(&id, "code-review", false).unwrap();
         assert!(skills.enabled.is_empty());
         assert!(!home.join("skills/code-review.md").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bot_reply_can_ask_for_items() {
+        let dir = std::env::temp_dir().join(format!("whale-v1-needs-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = BotStore::new(dir.join("bots.json"), dir.join("bots"));
+        let bots = store.add("Helper", "claude").unwrap();
+        let id = bots[0].id.clone();
+        store.new_chat(&id, "Chat").unwrap();
+        let chats = store
+            .add_chat_message(
+                &id,
+                "c1",
+                "assistant",
+                "Done.\n[[needs-you: Approve deploy | Deploy waits for a yes.]]",
+            )
+            .unwrap();
+        assert_eq!(chats.chats[0].messages[0].text, "Done.");
+        let items = store.load_items(&id).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "Approve deploy");
+        assert_eq!(items[0].body, "Deploy waits for a yes.");
+        assert_eq!(items[0].chat_id.as_deref(), Some("c1"));
+        store
+            .add_chat_message(&id, "c1", "user", "[[needs-you: Kept as text]]")
+            .unwrap();
+        assert_eq!(store.load_items(&id).unwrap().len(), 1);
+        let chats = store
+            .add_chat_message(&id, "c1", "assistant", "[[needs-you: Pick a project]]")
+            .unwrap();
+        assert_eq!(chats.chats[0].messages[2].text, "Needs you: Pick a project");
+        assert_eq!(store.load_items(&id).unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

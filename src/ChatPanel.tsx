@@ -560,6 +560,21 @@ export function ChatPanel({
               ref={inputRef}
               value={input}
               disabled={disabled}
+              onDragOver={(e) => {
+                if (e.dataTransfer.types.includes('application/x-whale-path') || e.dataTransfer.types.includes('text/plain')) {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'copy';
+                }
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                const path = e.dataTransfer.getData('application/x-whale-path') || e.dataTransfer.getData('text/plain');
+                if (!path) return;
+                setInput((prev) => {
+                  const next = prev ? `${prev} ${path}` : path;
+                  return next.length <= MAX_INPUT ? next : prev;
+                });
+              }}
               onChange={(e) => {
                 if (e.target.value.length <= MAX_INPUT) setInput(e.target.value);
               }}

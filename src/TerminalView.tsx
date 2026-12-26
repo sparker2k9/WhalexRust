@@ -127,5 +127,22 @@ export function TerminalView({ id, cwd, active, fontSize, startup, initialInput 
     }
   }, [fontSize]);
 
-  return <div className="terminal" ref={hostRef} />;
+  return (
+    <div
+      className="terminal"
+      ref={hostRef}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('application/x-whale-path') || e.dataTransfer.types.includes('text/plain')) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+        }
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        const path = e.dataTransfer.getData('application/x-whale-path') || e.dataTransfer.getData('text/plain');
+        if (!path) return;
+        void terminalWrite(id, path);
+      }}
+    />
+  );
 }

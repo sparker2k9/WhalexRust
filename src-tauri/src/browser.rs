@@ -144,6 +144,160 @@ pub async fn browser_action(app: tauri::AppHandle, id: String, action: String) -
     webview.eval(script).map_err(|e| e.to_string())
 }
 
+/// Design mode: install (or remove) an element picker in the page. A click copies
+/// the element selector, HTML, and key styles to the clipboard.
+fn design_mode_script(enabled: bool) -> String {
+    const SRC: &str = r#"
+(function () {
+  var KEY = '__whalePicker';
+  var prior = window[KEY];
+  if (prior && prior.cancel) { try { prior.cancel(); } catch (e) {} }
+  window[KEY] = null;
+  if (!__WHALE_ENABLED__) { return 'off'; }
+  var box = document.createElement('div');
+  box.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;display:none;pointer-events:none;z-index:2147483646;border:2px solid #3FDC8B;background:rgba(63,220,139,0.12);';
+  var tip = document.createElement('div');
+  tip.textContent = 'Click an element to copy it. Esc to stop.';
+  tip.style.cssText = 'position:fixed;left:12px;bottom:12px;padding:6px 10px;font:12px/1.4 monospace;color:#07100b;background:#3FDC8B;border-radius:4px;z-index:2147483647;pointer-events:none;';
+  document.documentElement.appendChild(box);
+  document.documentElement.appendChild(tip);
+  var target = null;
+  function cssEsc(v) {
+    if (window.CSS && CSS.escape) { return CSS.escape(v); }
+    return String(v).replace(/[^a-zA-Z0-9_-]/g, '\\$&');
+  }
+  function buildSelector(el) {
+    if (el.id) { return '#' + cssEsc(el.id); }
+    var parts = [];
+    var node = el;
+    while (node && node.nodeType === 1 && node !== document.documentElement) {
+      var name = node.tagName.toLowerCase();
+      if (node.id) { parts.unshift('#' + cssEsc(node.id)); break; }
+      var cls = (node.className && typeof node.className === 'string')
+        ? node.className.trim().split(/\s+/).filter(Boolean).slice(0, 2) : [];
+      var index = 1;
+      if (node.parentElement) {
+        var kids = node.parentElement.children;
+        for (var i = 0; i < kids.length; i++) { if (kids[i] === node) { index = i + 1; break; } }
+      }
+      parts.unshift(name + (cls.length ? '.' + cls.map(cssEsc).join('.') : '') + ':nth-child(' + index + ')');
+      if (parts.length >= 5) { break; }
+      node = node.parentElement;
+    }
+    return parts.join(' > ');
+  }
+  function describe(el) {
+    var r = el.getBoundingClientRect();
+    var cs = getComputedStyle(el);
+    var want = ['display', 'position', 'width', 'height', 'margin', 'padding', 'color', 'background-color', 'font-family', 'font-size', 'font-weight', 'line-height', 'border', 'border-radius', 'gap', 'flex-direction', 'align-items', 'justify-content', 'box-shadow'];
+    var styles = [];
+    for (var i = 0; i < want.length; i++) {
+      var v = cs.getPropertyValue(want[i]);
+      if (v) { styles.push('  ' + want[i] + ': ' + v + ';'); }
+    }
+    var html = el.outerHTML || '';
+    if (html.length > 1200) { html = html.slice(0, 1200) + '...'; }
+    return [
+      'Element: ' + buildSelector(el),
+      'Tag: ' + el.tagName.toLowerCase(),
+      'Size: ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' at ' + Math.round(r.left) + ',' + Math.round(r.top),
+      'Text: ' + (el.innerText || el.textContent || '').trim().slice(0, 200),
+      '',
+      'HTML:',
+      html,
+      '',
+      'Styles:',
+      styles.join('\n')
+    ].join('\n');
+  }
+  function place(el) {
+    var r = el.getBoundingClientRect();
+    box.style.left = r.left + 'px';
+    box.style.top = r.top + 'px';
+    box.style.width = r.width + 'px';
+    box.style.height = r.height + 'px';
+    box.style.display = 'block';
+  }
+  function copy(text, done) {
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;';
+      document.documentElement.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      ta.remove();
+      done(ok);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { done(true); }, fallback);
+    } else { fallback(); }
+  }
+  function message(text) {
+    tip.textContent = text;
+    setTimeout(function () { if (window[KEY]) { tip.textContent = 'Click an element to copy it. Esc to stop.'; } }, 1600);
+  }
+  function onMove(e) {
+    var el = e.target;
+    if (!el || el === box || el === tip || el.nodeType !== 1) { return; }
+    target = el;
+    place(el);
+  }
+  function onScroll() { if (target) { place(target); } }
+  function onClick(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    var el = e.target;
+    if (!el || el.nodeType !== 1) { return; }
+    var text = describe(el);
+    copy(text, function (ok) {
+      api.cancel();
+      var done = document.createElement('div');
+      done.textContent = ok ? 'Element copied. Paste it in the chat.' : 'Copy failed. Try again.';
+      done.style.cssText = 'position:fixed;left:12px;bottom:12px;padding:6px 10px;font:12px/1.4 monospace;color:#07100b;background:#3FDC8B;border-radius:4px;z-index:2147483647;pointer-events:none;';
+      document.documentElement.appendChild(done);
+      setTimeout(function () { done.remove(); }, 1800);
+    });
+  }
+  function onKey(e) {
+    if (e.key === 'Escape') { e.preventDefault(); api.cancel(); }
+  }
+  var api = {
+    cancel: function () {
+      window.removeEventListener('mousemove', onMove, true);
+      window.removeEventListener('click', onClick, true);
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('scroll', onScroll, true);
+      box.remove();
+      tip.remove();
+      if (window[KEY] === api) { window[KEY] = null; }
+    }
+  };
+  window[KEY] = api;
+  window.addEventListener('mousemove', onMove, true);
+  window.addEventListener('click', onClick, true);
+  window.addEventListener('keydown', onKey, true);
+  window.addEventListener('scroll', onScroll, true);
+  return 'on';
+})();
+"#;
+    SRC.replace(
+        "__WHALE_ENABLED__",
+        if enabled { "true" } else { "false" },
+    )
+}
+
+#[tauri::command]
+pub async fn browser_pick_element(app: tauri::AppHandle, id: String, enabled: bool) -> Result<(), String> {
+    let webview = app
+        .get_webview(&webview_label(&id))
+        .ok_or("browser pane is not open")?;
+    webview
+        .eval(&design_mode_script(enabled))
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn browser_close(app: tauri::AppHandle, id: String) -> Result<(), String> {
     if let Some(webview) = app.get_webview(&webview_label(&id)) {
@@ -155,6 +309,16 @@ pub async fn browser_close(app: tauri::AppHandle, id: String) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn design_mode_script_toggles_the_picker() {
+        let on = design_mode_script(true);
+        assert!(on.contains("if (!true) { return 'off'; }"));
+        assert!(on.contains("__whalePicker"));
+        assert!(!on.contains("__WHALE_ENABLED__"));
+        let off = design_mode_script(false);
+        assert!(off.contains("if (!false) { return 'off'; }"));
+    }
 
     #[test]
     fn normalize_url_allows_only_web_urls() {

@@ -80,6 +80,13 @@ pub fn terminal_open(
             cmd.args(["-c", &format!("{startup}; exec {shell}")]);
         }
     }
+    let cwd = if cwd.trim().is_empty() {
+        std::env::var("USERPROFILE")
+            .or_else(|_| std::env::var("HOME"))
+            .unwrap_or_else(|_| ".".to_string())
+    } else {
+        cwd
+    };
     cmd.cwd(&cwd);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");

@@ -3,6 +3,7 @@ import {
   browserAction,
   browserNavigate,
   browserOpen,
+  browserPickElement,
   browserSetBounds,
   browserSetVisible,
   onBrowserNavigated,
@@ -26,6 +27,7 @@ export function BrowserView({ id, initialUrl, visible, onUrlChange }: BrowserVie
   const [address, setAddress] = useState(initialUrl);
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
   const hostRef = useRef<HTMLDivElement>(null);
   const openedRef = useRef(false);
   const openingRef = useRef(false);
@@ -45,6 +47,7 @@ export function BrowserView({ id, initialUrl, visible, onUrlChange }: BrowserVie
   const applyUrl = useCallback((value: string) => {
     setUrl(value);
     setAddress(value);
+    setPicking(false);
     onUrlChangeRef.current(value);
   }, []);
 
@@ -126,6 +129,17 @@ export function BrowserView({ id, initialUrl, visible, onUrlChange }: BrowserVie
     }
   }
 
+  async function togglePick() {
+    const next = !picking;
+    try {
+      await browserPickElement(id, next);
+      setPicking(next);
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
   async function runAction(action: 'back' | 'forward' | 'reload') {
     try {
       await browserAction(id, action);
@@ -167,6 +181,14 @@ export function BrowserView({ id, initialUrl, visible, onUrlChange }: BrowserVie
           placeholder="http://localhost:3000"
           onChange={(e) => setAddress(e.target.value)}
         />
+        <button
+          type="button"
+          className={`icon browser-pick${picking ? ' on' : ''}`}
+          title={picking ? 'Stop picking elements' : 'Pick an element and copy its HTML and styles'}
+          onClick={() => void togglePick()}
+        >
+          ⌖
+        </button>
         <button type="submit" className="browser-go">
           Go
         </button>

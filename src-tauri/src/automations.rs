@@ -292,6 +292,7 @@ fn execute(bot_store: &BotStore, auto: &Automation, bot: &Bot) -> Result<String,
         instruction.push_str(&format!(" Project folder: {}.", bot.project));
     }
     instruction.push_str(" Use your skills in the skills folder when they fit.");
+    instruction.push_str(" To ask your owner for a decision, add a line [[needs-you: short title | details]].");
     match agents::run_agent_blocking(&bot.home, &bot.agent, &instruction) {
         Ok(text) => {
             bot_store.add_chat_message(&bot.id, &chat_id, "assistant", &text)?;

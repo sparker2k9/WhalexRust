@@ -5,13 +5,20 @@ mod browser;
 mod fs;
 mod git;
 mod groups;
+mod hosts;
+mod issues;
 mod looks;
+mod notify;
 mod peers;
+mod plugins;
+mod ports;
 mod pty;
 mod repos;
 mod search;
 mod session;
+mod sessions;
 mod skills;
+mod tasks;
 mod templates;
 
 use pty::PtyManager;
@@ -84,6 +91,16 @@ fn git_checkout(repo: String, branch: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn git_create_branch(repo: String, branch: String) -> Result<(), String> {
+    git::create_branch(&repo, &branch)
+}
+
+#[tauri::command]
+fn git_delete_branch(repo: String, branch: String) -> Result<(), String> {
+    git::delete_branch(&repo, &branch)
+}
+
+#[tauri::command]
 fn git_stash(repo: String) -> Result<(), String> {
     git::stash(&repo)
 }
@@ -147,6 +164,11 @@ pub fn run() {
             app.manage(peer_store.clone());
             peers::PeerStore::start_if_allowed(&peer_store);
             app.manage(groups::GroupStore::new(dir.join("groups.json"), dir.join("bots")));
+            app.manage(hosts::HostStore::new(dir.join("hosts.json")));
+            app.manage(issues::IntegrationStore::new(dir.join("integrations.json")));
+            app.manage(std::sync::Arc::new(plugins::PluginStore::new(
+                dir.join("plugins.json"),
+            )));
             Ok(())
         })
         .    invoke_handler(tauri::generate_handler![
@@ -163,6 +185,8 @@ pub fn run() {
             git_commit,
             git_branches,
             git_checkout,
+            git_create_branch,
+            git_delete_branch,
             git_stash,
             git_stash_pop,
             git_stash_list,
@@ -186,6 +210,7 @@ pub fn run() {
             browser::browser_set_bounds,
             browser::browser_set_visible,
             browser::browser_action,
+            browser::browser_pick_element,
             browser::browser_close,
             search::search_content,
             bots::load_bots,
@@ -216,6 +241,7 @@ pub fn run() {
             bots::forget_bot_memory_fact,
             templates::load_bot_templates,
             skills::load_bot_skill_catalog,
+            tasks::load_tasks,
             automations::load_automations,
             automations::add_automation,
             automations::update_automation,
@@ -223,6 +249,21 @@ pub fn run() {
             automations::remove_automation,
             automations::run_automation_now,
             groups::load_groups,
+            hosts::load_hosts,
+            hosts::add_host,
+            hosts::update_host,
+            hosts::remove_host,
+            hosts::host_ssh_command,
+            issues::load_integrations,
+            issues::save_integrations,
+            issues::list_github_issues,
+            issues::list_linear_issues,
+            ports::list_ports,
+            sessions::search_chats,
+            plugins::list_plugins,
+            plugins::save_plugin,
+            plugins::delete_plugin,
+            notify::notify,
             groups::add_group,
             groups::update_group,
             groups::remove_group,

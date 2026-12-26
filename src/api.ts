@@ -69,6 +69,8 @@ export interface Branch {
 
 export const gitBranches = (repo: string) => invoke<Branch[]>('git_branches', { repo });
 export const gitCheckout = (repo: string, branch: string) => invoke<void>('git_checkout', { repo, branch });
+export const gitCreateBranch = (repo: string, branch: string) => invoke<void>('git_create_branch', { repo, branch });
+export const gitDeleteBranch = (repo: string, branch: string) => invoke<void>('git_delete_branch', { repo, branch });
 
 export const gitStash = (repo: string) => invoke<void>('git_stash', { repo });
 export const gitStashPop = (repo: string) => invoke<void>('git_stash_pop', { repo });
@@ -129,6 +131,8 @@ export const browserSetVisible = (id: string, visible: boolean) =>
   invoke<void>('browser_set_visible', { id, visible });
 export const browserAction = (id: string, action: 'back' | 'forward' | 'reload') =>
   invoke<void>('browser_action', { id, action });
+export const browserPickElement = (id: string, enabled: boolean) =>
+  invoke<void>('browser_pick_element', { id, enabled });
 export const browserClose = (id: string) => invoke<void>('browser_close', { id });
 export const onBrowserNavigated = (cb: (payload: BrowserNavigated) => void) =>
   listen<BrowserNavigated>('browser://navigated', (e) => cb(e.payload));
@@ -375,6 +379,13 @@ export const addGroupMessage = (
 export const runAgentPrompt = (cwd: string, agent: string, prompt: string) =>
   invoke<string>('run_agent_prompt', { cwd, agent, prompt });
 
+export interface Task {
+  name: string;
+  command: string;
+}
+
+export const loadTasks = (root: string) => invoke<Task[]>('load_tasks', { root });
+
 export interface AutomationRun {
   at: number;
   ok: boolean;
@@ -434,6 +445,99 @@ export const runAutomationNow = (id: string) => invoke<Automation>('run_automati
 export function onAutomationsChanged(cb: (auto: Automation) => void) {
   return listen<Automation>('automations-changed', (e) => cb(e.payload));
 }
+
+export interface Host {
+  id: string;
+  name: string;
+  address: string;
+  port: number;
+  user: string;
+  identity: string;
+  created_at: number;
+}
+
+export const loadHosts = () => invoke<Host[]>('load_hosts');
+export const addHost = (name: string, address: string, port: number, user: string, identity: string) =>
+  invoke<Host[]>('add_host', { name, address, port, user, identity });
+export const updateHost = (
+  id: string,
+  name: string,
+  address: string,
+  port: number,
+  user: string,
+  identity: string,
+) => invoke<Host[]>('update_host', { id, name, address, port, user, identity });
+export const removeHost = (id: string) => invoke<Host[]>('remove_host', { id });
+export const hostSshCommand = (id: string) => invoke<string>('host_ssh_command', { id });
+
+export interface PortInfo {
+  port: number;
+  address: string;
+  pid: number;
+  process: string;
+  url: string;
+}
+
+export const listPorts = () => invoke<PortInfo[]>('list_ports');
+
+export interface ChatHit {
+  kind: string;
+  owner_id: string;
+  owner_name: string;
+  chat_id: string;
+  chat_title: string;
+  role: string;
+  snippet: string;
+  at: number;
+}
+
+export const searchChats = (query: string) => invoke<ChatHit[]>('search_chats', { query });
+
+export interface Plugin {
+  id: string;
+  name: string;
+  description: string;
+  /// "url" opens a browser pane, "command" opens a terminal tab.
+  kind: string;
+  target: string;
+  keywords: string;
+  created_at: number;
+}
+
+/// Show a desktop notification. The title must not be empty.
+export const notify = (title: string, body: string) =>
+  invoke<{ shown: boolean }>('notify', { title, body });
+
+export const listPlugins = () => invoke<Plugin[]>('list_plugins');
+export const savePlugin = (plugin: Plugin) => invoke<Plugin[]>('save_plugin', { plugin });
+export const deletePlugin = (id: string) => invoke<Plugin[]>('delete_plugin', { id });
+
+export interface Integrations {
+  github_token: string;
+  github_repo: string;
+  linear_key: string;
+}
+
+export interface Issue {
+  id: string;
+  source: string;
+  reference: string;
+  title: string;
+  url: string;
+  state: string;
+  labels: string[];
+}
+
+export const loadIntegrations = () => invoke<Integrations>('load_integrations');
+export const saveIntegrations = (githubToken: string, githubRepo: string, linearKey: string) =>
+  invoke<Integrations>('save_integrations', {
+    github_token: githubToken,
+    github_repo: githubRepo,
+    linear_key: linearKey,
+  });
+export const listGithubIssues = (repoPath: string) =>
+  invoke<Issue[]>('list_github_issues', { repo_path: repoPath });
+export const listLinearIssues = () => invoke<Issue[]>('list_linear_issues');
 
 export interface SearchHit {
   path: string;

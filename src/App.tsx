@@ -1,5 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
+import { BotAvatar } from './BotAvatar';
+import {
+  IconBell,
+  IconBot,
+  IconBranch,
+  IconChat,
+  IconCommand,
+  IconGlobe,
+  IconLayers,
+  IconListChecks,
+  IconPanelLeft,
+  IconPanelRight,
+  IconSearch,
+  IconSliders,
+  IconSplitColumn,
+  IconSplitRow,
+  IconTerminal,
+  PromptMark,
+} from './Icons';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Automations } from './Automations';
 import { Peers } from './Peers';
@@ -28,6 +47,13 @@ import {
   loadBotTemplates,
   loadGroupMessages,
   loadGroups,
+  loadHosts,
+  loadIntegrations,
+  saveIntegrations,
+  addHost,
+  updateHost,
+  removeHost,
+  hostSshCommand,
   loadPeerState,
   newBotChat,
   onAutomationsChanged,
@@ -54,9 +80,13 @@ import {
   createWorktree,
   gitBranches,
   gitCheckout,
+  gitCreateBranch,
+  gitDeleteBranch,
   listWorktrees,
   loadBots,
+  listPlugins,
   loadRepos,
+  notify,
   loadSession,
   removeBot,
   removeRepo,
@@ -73,10 +103,14 @@ import {
   BotTemplateInfo,
   BotChats,
   Group,
+  Host,
+  Integrations,
+  Issue,
   GroupMessage,
   MemoryFact,
   Peer,
   PeerState,
+  Plugin,
   RemoteMember,
 } from './api';
 import { TerminalView } from './TerminalView';
@@ -94,7 +128,11 @@ import { Settings } from './Settings';
 import { LogView } from './LogView';
 import { BlameView } from './BlameView';
 import { ChatPanel } from './ChatPanel';
+import { Issues } from './Issues';
+import { Ports } from './Ports';
+import { SessionSearch } from './SessionSearch';
 import { Bots } from './Bots';
+import { Tasks } from './Tasks';
 import { Groups } from './Groups';
 import { GroupRoom } from './GroupRoom';
 import {
@@ -121,23 +159,387 @@ import {
 import type { LayoutNode, PaneNode, Tab } from './layout';
 import { nextCounters, parseSession, sanitizeLayout } from './session';
 import { basename, branchSlug, folderOf, joinPath } from './paths';
-
 interface Workspace {
   repo: string;
   wt: Worktree;
 }
-
 interface Draft {
   repo: string;
   branch: string;
   path: string;
 }
-
 const AGENTS = [
   { id: 'claude', label: 'Claude', command: 'claude' },
   { id: 'codex', label: 'Codex', command: 'codex' },
 ];
-
+type LeftNav = 'agents' | 'projects' | 'tasks' | 'automations';
+const LEFT_SECTIONS: { id: LeftNav; label: string; icon: string }[] = [
+  { id: 'agents', label: 'Agents', icon: 'A' },
+  { id: 'projects', label: 'Projects', icon: 'P' },
+  { id: 'tasks', label: 'Tasks', icon: 'T' },
+  { id: 'automations', label: 'Automations', icon: 'R' },
+];
+const RIGHT_SECTIONS: { id: string; label: string }[] = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'conversations', label: 'Conversations' },
+  { id: 'skills', label: 'Skills' },
+  { id: 'tasks', label: 'Tasks' },
+  { id: 'context', label: 'Context' },
+];
+function AgentsSidebar({
+  bots,
+  itemCounts,
+  templates,
+  looks,
+  activeBotId,
+  onAdd,
+  onUpdate,
+  onToggle,
+  onRemove,
+  onOpen,
+  onRunTask,
+  unread,
+  automations,
+  onAddAutomation,
+  onToggleAutomation,
+  onRemoveAutomation,
+  onRunAutomation,
+  onOpenGroup,
+  groups,
+  hosts,
+  onAddHost,
+  onUpdateHost,
+  onRemoveHost,
+  onConnectHost,
+}: {
+  bots: Bot[];
+  itemCounts: Record<string, number>;
+  templates: BotTemplateInfo[];
+  looks: BotLooks | null;
+  activeBotId: string | null;
+  onAdd: (name: string, agent: string, templateId: string | null) => void;
+  onUpdate: (
+    id: string,
+    name: string,
+    agent: string,
+    avatar: string,
+    outfit: string,
+    project: string,
+  ) => void;
+  onToggle: (id: string, enabled: boolean) => void;
+  onRemove: (id: string) => void;
+  onOpen: (bot: Bot) => void;
+  onRunTask: (task: { name: string; command: string }) => void;
+  unread: Record<string, number>;
+  automations: Automation[];
+  onAddAutomation: (name: string, botId: string, prompt: string, everyMinutes: number, chatId: string | null) => void;
+  onToggleAutomation: (id: string, enabled: boolean) => void;
+  onRemoveAutomation: (id: string) => void;
+  onRunAutomation: (id: string) => void;
+  onOpenGroup: (group: Group) => void;
+  groups: Group[];
+  hosts: Host[];
+  onAddHost: (name: string, address: string, port: number, user: string, identity: string) => void;
+  onUpdateHost: (
+    id: string,
+    name: string,
+    address: string,
+    port: number,
+    user: string,
+    identity: string,
+  ) => void;
+  onRemoveHost: (id: string) => void;
+  onConnectHost: (host: Host) => void;
+}) {
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [leftNav, setLeftNav] = useState<LeftNav>('agents');
+  const [query, setQuery] = useState('');
+  const [tasksTab, setTasksTab] = useState<'tasks' | 'automations'>('tasks');
+  const [hostDraft, setHostDraft] = useState<{
+    id: string | null;
+    name: string;
+    address: string;
+    port: string;
+    user: string;
+    identity: string;
+  } | null>(null);
+  function submitHost(e: React.FormEvent) {
+    e.preventDefault();
+    if (!hostDraft) return;
+    const port = Number.parseInt(hostDraft.port, 10) || 22;
+    if (hostDraft.id) {
+      onUpdateHost(hostDraft.id, hostDraft.name, hostDraft.address, port, hostDraft.user, hostDraft.identity);
+    } else {
+      onAddHost(hostDraft.name, hostDraft.address, port, hostDraft.user, hostDraft.identity);
+    }
+    setHostDraft(null);
+  }
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return bots;
+    return bots.filter(
+      (b) =>
+        b.name.toLowerCase().includes(q) ||
+        b.agent.toLowerCase().includes(q) ||
+        (b.project ?? '').toLowerCase().includes(q),
+    );
+  }, [bots, query]);
+  function toggleBot(id: string) {
+    setExpanded((m) => ({ ...m, [id]: !m[id] }));
+  }
+  return (
+    <div className="agents-sidebar">
+      <div className="section">
+        <div className="section-title">
+          <span>Global navigation</span>
+        </div>
+        {LEFT_SECTIONS.map((s) => (
+          <button key={s.id} className={`nav-row ${s.id === leftNav ? 'active' : ''}`} onClick={() => setLeftNav(s.id)}>
+            <span className="nav-icon">{s.icon}</span>
+            <span className="nav-label">{s.label}</span>
+          </button>
+        ))}
+      </div>
+      <div className="section">
+        <div className="section-title">
+          <span>Bots</span>
+          <span className="section-actions">
+            <button className="icon" title="Search bots" onClick={() => setQuery((q) => q === '' ? '  ' : '')}>
+              ⌕
+            </button>
+            <button
+              className="icon"
+              title="New bot"
+              onClick={() => onAdd('New bot', 'claude', null)}
+            >
+              +
+            </button>
+          </span>
+        </div>
+        {query.trim() && (
+          <input
+            className="search-box"
+            placeholder="Search bots and conversations…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        )}
+        {filtered.length === 0 && (
+          <p className="hint">
+            {query.trim() ? 'No bots match your search.' : 'No bots yet. Use + to add one.'}
+          </p>
+        )}
+        {filtered.map((bot) => {
+          const open = Boolean(expanded[bot.id]);
+          const running = bot.enabled;
+          return (
+            <div key={bot.id} className="bot-node">
+              <div className={`bot-node-head ${activeBotId === bot.id ? 'active' : ''}`}>
+                <button className="nav-row" onClick={() => toggleBot(bot.id)}>
+                  <span className="nav-icon">
+                    <BotAvatar name={bot.name} avatar={bot.avatar ?? ''} outfit={bot.outfit ?? ''} looks={looks} size={20} />
+                  </span>
+                  <span className="nav-label">{bot.name}</span>
+                  {(unread[bot.id] ?? 0) > 0 && (
+                    <span className="unread-badge" title={`${unread[bot.id]} new replies`}>
+                      {unread[bot.id]}
+                    </span>
+                  )}
+                  <span className={`status-dot ${running ? 'on' : ''}`} />
+                </button>
+                <div className="bot-node-actions">
+                  <button className="icon" title={running ? 'Pause bot' : 'Start bot'} onClick={() => onToggle(bot.id, !running)}>
+                    {running ? '❙❙' : '▶'}
+                  </button>
+                  <button className="icon" title="Open conversation" onClick={() => onOpen(bot)}>▸</button>
+                  <button className="icon" title="Edit bot" onClick={() => onUpdate(bot.id, bot.name, bot.agent, bot.avatar ?? '', bot.outfit ?? '', bot.project ?? '')}>✎</button>
+                  <button className="icon" title="Delete bot" onClick={() => onRemove(bot.id)}>×</button>
+                </div>
+              </div>
+              {open && (
+                <div className="bot-node-body">
+                  <div className="bot-node-meta">
+                    <span>{bot.agent}</span>
+                    {bot.project && <span>{bot.project}</span>}
+                  </div>
+                  {itemCounts[bot.id] > 0 && (
+                    <div className="bot-needs">
+                      <span className="status-dot warn" />
+                      {itemCounts[bot.id]} item{itemCounts[bot.id] === 1 ? '' : 's'} need{itemCounts[bot.id] === 1 ? 's' : ''} your attention
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <div className="section">
+        <div className="section-title">
+          <span>Groups</span>
+          <span className="section-actions">
+            <button
+              className="icon"
+              title="New group"
+              onClick={() => onRunTask({ name: 'Group', command: 'whale' })}
+            >
+              +
+            </button>
+          </span>
+        </div>
+        {groups.length === 0 && <p className="hint">No groups yet. Create one from Agents.</p>}
+        {groups.map((group) => (
+          <button
+            key={group.id}
+            className="nav-row"
+            onClick={() => onOpenGroup(group)}
+          >
+            <span className="nav-icon">G</span>
+            <span className="nav-label">{group.name}</span>
+            <span className="status-dot on" />
+          </button>
+        ))}
+      </div>
+      <div className="section">
+        <div className="section-title">
+          <span>Automations</span>
+          <span className="section-actions">
+            <button className="icon" title="New automation" onClick={() => onRunTask({ name: 'Automation', command: 'whale' })}>
+              +
+            </button>
+          </span>
+        </div>
+        {automations.length === 0 && <p className="hint">No automations yet.</p>}
+        {automations.map((auto) => (
+          <div key={auto.id} className="bot-node">
+            <div className="bot-node-head">
+              <button className="nav-row" onClick={() => onRunAutomation(auto.id)}>
+                <span className="nav-icon">R</span>
+                <span className="nav-label">{auto.name}</span>
+                <span className={`status-dot ${auto.enabled ? 'on' : ''}`} />
+              </button>
+              <div className="bot-node-actions">
+                <button className="icon" title="Run now" onClick={() => onRunAutomation(auto.id)}>▶</button>
+                <button className="icon" title="Enable or pause" onClick={() => onToggleAutomation(auto.id, !auto.enabled)}>
+                  {auto.enabled ? '❙❙' : '▶'}
+                </button>
+                <button className="icon" title="Delete automation" onClick={() => onRemoveAutomation(auto.id)}>×</button>
+              </div>
+            </div>
+            <div className="bot-node-meta">
+              <span>{auto.bot_id}</span>
+              {auto.chat_id && <span>auto chat</span>}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="section">
+        <div className="section-title">
+          <span>Hosts</span>
+          <span className="section-actions">
+            <button
+              className="icon"
+              title="New host"
+              onClick={() =>
+                setHostDraft({ id: null, name: '', address: '', port: '22', user: '', identity: '' })
+              }
+            >
+              +
+            </button>
+          </span>
+        </div>
+        {hosts.length === 0 && !hostDraft && (
+          <p className="hint">No remote hosts yet. Add one to open a terminal over SSH.</p>
+        )}
+        {hosts.map((host) => (
+          <div key={host.id} className="bot-node">
+            <div className="bot-node-head">
+              <button
+                className="nav-row"
+                title={`ssh ${host.user ? `${host.user}@` : ''}${host.address}`}
+                onClick={() => onConnectHost(host)}
+              >
+                <span className="nav-icon">{host.name.slice(0, 1).toUpperCase()}</span>
+                <span className="nav-label">{host.name}</span>
+                <span className="status-dot" />
+              </button>
+              <div className="bot-node-actions">
+                <button className="icon" title="Open SSH terminal" onClick={() => onConnectHost(host)}>
+                  ▸
+                </button>
+                <button
+                  className="icon"
+                  title="Edit host"
+                  onClick={() =>
+                    setHostDraft({
+                      id: host.id,
+                      name: host.name,
+                      address: host.address,
+                      port: String(host.port),
+                      user: host.user,
+                      identity: host.identity,
+                    })
+                  }
+                >
+                  ✎
+                </button>
+                <button className="icon" title="Remove host" onClick={() => onRemoveHost(host.id)}>
+                  ×
+                </button>
+              </div>
+            </div>
+            <div className="bot-node-meta">
+              <span>
+                {host.user ? `${host.user}@` : ''}
+                {host.address}
+                {host.port !== 22 ? `:${host.port}` : ''}
+              </span>
+            </div>
+          </div>
+        ))}
+        {hostDraft && (
+          <form className="create" onSubmit={submitHost}>
+            <input
+              placeholder="name"
+              value={hostDraft.name}
+              onChange={(e) => setHostDraft({ ...hostDraft, name: e.target.value })}
+            />
+            <input
+              autoFocus
+              placeholder="address or IP"
+              value={hostDraft.address}
+              onChange={(e) => setHostDraft({ ...hostDraft, address: e.target.value })}
+            />
+            <input
+              placeholder="user (optional)"
+              value={hostDraft.user}
+              onChange={(e) => setHostDraft({ ...hostDraft, user: e.target.value })}
+            />
+            <input
+              placeholder="port"
+              inputMode="numeric"
+              value={hostDraft.port}
+              onChange={(e) => setHostDraft({ ...hostDraft, port: e.target.value })}
+            />
+            <input
+              placeholder="identity file (optional)"
+              value={hostDraft.identity}
+              onChange={(e) => setHostDraft({ ...hostDraft, identity: e.target.value })}
+            />
+            <div className="row">
+              <button type="submit" className="primary" disabled={!hostDraft.address.trim()}>
+                {hostDraft.id ? 'Save' : 'Add'}
+              </button>
+              <button type="button" onClick={() => setHostDraft(null)}>
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}
 export default function App() {
   const [repos, setRepos] = useState<string[]>([]);
   const [worktrees, setWorktrees] = useState<Record<string, Worktree[]>>({});
@@ -161,15 +563,41 @@ export default function App() {
   const [lineNumbers, setLineNumbers] = useState(() => localStorage.getItem('whale-linenumbers') !== 'off');
   const [autoSave, setAutoSave] = useState(() => localStorage.getItem('whale-autosave') === 'on');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [issuesOpen, setIssuesOpen] = useState(false);
+  const [chatsOpen, setChatsOpen] = useState(false);
+  const [plugins, setPlugins] = useState<Plugin[]>([]);
+  useEffect(() => {
+    listPlugins()
+      .then(setPlugins)
+      .catch(() => setPlugins([]));
+  }, []);
+  const [integrations, setIntegrations] = useState<Integrations>({
+    github_token: '',
+    github_repo: '',
+    linear_key: '',
+  });
   const [logOpen, setLogOpen] = useState(false);
   const [logPath, setLogPath] = useState<string | null>(null);
   const [blamePath, setBlamePath] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [bots, setBots] = useState<Bot[]>([]);
+  const botsRef = useRef<Bot[]>([]);
+  botsRef.current = bots;
+  const [notifyEnabled, setNotifyEnabled] = useState<boolean>(
+    () => localStorage.getItem('whale-notify') !== 'off',
+  );
+  useEffect(() => {
+    localStorage.setItem('whale-notify', notifyEnabled ? 'on' : 'off');
+  }, [notifyEnabled]);
   const [botTemplates, setBotTemplates] = useState<BotTemplateInfo[]>([]);
   const [botLooks, setBotLooks] = useState<BotLooks | null>(null);
   const [automations, setAutomations] = useState<Automation[]>([]);
   const [activeBot, setActiveBot] = useState<Bot | null>(null);
+  const [unread, setUnread] = useState<Record<string, number>>({});
+  const activeBotIdRef = useRef<string | null>(null);
+  activeBotIdRef.current = activeBot ? activeBot.id : null;
+  const chatOpenRef = useRef(false);
+  chatOpenRef.current = chatOpen;
   const [botFiles, setBotFiles] = useState<{ soul: string } | null>(null);
   const [memoryFacts, setMemoryFacts] = useState<MemoryFact[]>([]);
   const [botChats, setBotChats] = useState<BotChats | null>(null);
@@ -179,6 +607,7 @@ export default function App() {
   const [peerState, setPeerState] = useState<PeerState | null>(null);
   const [chatBusy, setChatBusy] = useState(false);
   const [groups, setGroups] = useState<Group[]>([]);
+  const [hosts, setHosts] = useState<Host[]>([]);
   const [activeGroup, setActiveGroup] = useState<Group | null>(null);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [groupMessages, setGroupMessages] = useState<GroupMessage[]>([]);
@@ -302,6 +731,47 @@ export default function App() {
       setError(String(e));
     }
   }
+  const markUnread = useCallback((botId: string) => {
+    setUnread((list) => ({ ...list, [botId]: (list[botId] ?? 0) + 1 }));
+  }, []);
+  function sendBotNotification(botId: string, body: string) {
+    if (!notifyEnabled) return;
+    if (document.hasFocus()) return;
+    const bot = botsRef.current.find((b) => b.id === botId);
+    void notify(bot?.name ?? 'Whale bot', body).catch(() => {});
+  }
+  const clearUnread = useCallback((botId: string) => {
+    setUnread((list) => {
+      if (!list[botId]) return list;
+      const next = { ...list };
+      delete next[botId];
+      return next;
+    });
+  }, []);
+  const unreadTotal = Object.values(unread).reduce((sum, n) => sum + n, 0);
+  useEffect(() => {
+    const handle = onAutomationsChanged((auto) => {
+      if (!auto.last_run_at) return;
+      const seen =
+        document.hasFocus() && chatOpenRef.current && activeBotIdRef.current === auto.bot_id;
+      if (seen) return;
+      markUnread(auto.bot_id);
+      void loadBotChats(auto.bot_id)
+        .then((chats) => {
+          const chat =
+            chats.chats.find((c) => c.id === chats.active_chat_id) ??
+            chats.chats[chats.chats.length - 1];
+          const last = [...(chat?.messages ?? [])].reverse().find((m) => m.role !== 'user');
+          sendBotNotification(auto.bot_id, last?.text ?? 'The bot finished a run.');
+        })
+        .catch(() => {
+          sendBotNotification(auto.bot_id, 'The bot has a new message.');
+        });
+    });
+    return () => {
+      void handle.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, [markUnread, notifyEnabled]);
   async function sendBotChatMessage(text: string) {
     if (!activeBot) return;
     const bot = activeBot;
@@ -322,7 +792,7 @@ export default function App() {
         botSkills && botSkills.enabled.length > 0
           ? ' Use your skills in the skills folder when they fit.'
           : '';
-      const prompt = `Bot chat "${chat?.title ?? 'Chat'}". Recent messages: ${recent}. You are ${bot.name}. Reply to the latest message as ${bot.name}.${projectNote}${skillNote}`;
+      const prompt = `Bot chat "${chat?.title ?? 'Chat'}". Recent messages: ${recent}. You are ${bot.name}. Reply to the latest message as ${bot.name}.${projectNote}${skillNote} To ask your owner for a decision, add a line [[needs-you: short title | details]].`;
       try {
         const reply = await runAgentPrompt(bot.home, bot.agent, prompt);
         state = await addBotChatMessage(bot.id, chatId, 'assistant', reply);
@@ -330,10 +800,67 @@ export default function App() {
         state = await addBotChatMessage(bot.id, chatId, 'system', `Could not reply — ${String(e)}`);
       }
       setBotChats(state);
+      const seen =
+        document.hasFocus() && chatOpenRef.current && activeBotIdRef.current === bot.id;
+      if (!seen) {
+        markUnread(bot.id);
+        const reply = [...state.chats.find((c) => c.id === chatId)?.messages ?? []]
+          .reverse()
+          .find((m) => m.role === 'assistant');
+        sendBotNotification(bot.id, reply?.text ?? 'The bot replied.');
+      }
+      setItemCounts(await loadBotItemCounts());
+      setBotItems(await loadBotItems(bot.id));
     } catch (e) {
       setError(String(e));
     } finally {
       setChatBusy(false);
+    }
+  }
+  async function addHostAction(
+    name: string,
+    address: string,
+    port: number,
+    user: string,
+    identity: string,
+  ) {
+    try {
+      setHosts(await addHost(name, address, port, user, identity));
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+  async function updateHostAction(
+    id: string,
+    name: string,
+    address: string,
+    port: number,
+    user: string,
+    identity: string,
+  ) {
+    try {
+      setHosts(await updateHost(id, name, address, port, user, identity));
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+  async function removeHostAction(id: string) {
+    try {
+      setHosts(await removeHost(id));
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+  async function connectHostAction(host: Host) {
+    try {
+      const command = await hostSshCommand(host.id);
+      addHostTerminal(host, command);
+      setError(null);
+    } catch (e) {
+      setError(String(e));
     }
   }
   async function addGroupAction(
@@ -621,10 +1148,63 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchFocus, setSearchFocus] = useState(0);
   const [sidebarVisible, setSidebarVisible] = useState(() => localStorage.getItem('whale-sidebar') !== 'hidden');
+  const [rightSidebarVisible, setRightSidebarVisible] = useState(() => localStorage.getItem('whale-right-sidebar') !== 'hidden');
+  const [bottomVisible, setBottomVisible] = useState(() => localStorage.getItem('whale-bottom') !== 'hidden');
+  const [bottomTab, setBottomTab] = useState<'terminal' | 'output' | 'problems' | 'git'>(() =>
+    (localStorage.getItem('whale-bottom-tab') as 'terminal' | 'output' | 'problems' | 'git') || 'terminal',
+  );
+  useEffect(() => {
+    localStorage.setItem('whale-bottom-tab', bottomTab);
+  }, [bottomTab]);
+  const [bottomHeight, setBottomHeight] = useState(() => {
+    const v = parseInt(localStorage.getItem('whale-bottom-height') || '200', 10);
+    return Number.isFinite(v) ? Math.min(400, Math.max(120, v)) : 200;
+  });
+  const [leftWidth, setLeftWidth] = useState(() => {
+    const v = parseInt(localStorage.getItem('whale-left-width') || '260', 10);
+    return Number.isFinite(v) ? Math.min(420, Math.max(180, v)) : 260;
+  });
+  const [rightWidth, setRightWidth] = useState(() => {
+    const v = parseInt(localStorage.getItem('whale-right-width') || '260', 10);
+    return Number.isFinite(v) ? Math.min(420, Math.max(180, v)) : 260;
+  });
+  useEffect(() => {
+    localStorage.setItem('whale-bottom', bottomVisible ? 'visible' : 'hidden');
+  }, [bottomVisible]);
+  useEffect(() => {
+    function onResize() {
+      if (window.innerWidth < 1200) {
+        setSidebarVisible(false);
+        setRightSidebarVisible(false);
+      }
+    }
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  useEffect(() => {
+    localStorage.setItem('whale-bottom-height', String(bottomHeight));
+  }, [bottomHeight]);
+  useEffect(() => {
+    localStorage.setItem('whale-left-width', String(leftWidth));
+  }, [leftWidth]);
+  useEffect(() => {
+    localStorage.setItem('whale-right-width', String(rightWidth));
+  }, [rightWidth]);
+  const [rightTab, setRightTab] = useState<
+    'explorer' | 'search' | 'changes' | 'tasks' | 'context' | 'agent' | 'ports'
+  >(() => {
+    const saved = localStorage.getItem('whale-right-tab');
+    if (saved === 'ports') return 'ports';
+    return (
+      (saved as 'explorer' | 'search' | 'changes' | 'tasks' | 'context' | 'agent') || 'explorer'
+    );
+  });
+  useEffect(() => {
+    localStorage.setItem('whale-right-tab', rightTab);
+  }, [rightTab]);
   const [changesRefresh, setChangesRefresh] = useState(0);
   const [quickOpen, setQuickOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
-
   useEffect(() => {
     localStorage.setItem('whale-font', String(fontSize));
   }, [fontSize]);
@@ -641,6 +1221,9 @@ export default function App() {
     localStorage.setItem('whale-sidebar', sidebarVisible ? 'visible' : 'hidden');
   }, [sidebarVisible]);
   useEffect(() => {
+    localStorage.setItem('whale-right-sidebar', rightSidebarVisible ? 'visible' : 'hidden');
+  }, [rightSidebarVisible]);
+  useEffect(() => {
     localStorage.setItem('whale-linenumbers', lineNumbers ? 'on' : 'off');
   }, [lineNumbers]);
   useEffect(() => {
@@ -651,7 +1234,6 @@ export default function App() {
   const closedTabsRef = useRef<Tab[]>([]);
   const nextPane = useRef(2);
   const restored = useRef(false);
-
   const refresh = useCallback(async (repo: string) => {
     try {
       const list = await listWorktrees(repo);
@@ -660,7 +1242,6 @@ export default function App() {
       setError(String(e));
     }
   }, []);
-
   const refreshBranches = useCallback(async (repo: string) => {
     try {
       const list = await gitBranches(repo);
@@ -669,7 +1250,6 @@ export default function App() {
       setBranches([]);
     }
   }, []);
-
   useEffect(() => {
     void (async () => {
       try {
@@ -697,12 +1277,10 @@ export default function App() {
       restored.current = true;
     })();
   }, [refresh]);
-
   useEffect(() => {
     if (!workspace) return;
     refreshBranches(workspace.wt.path);
   }, [workspace, refreshBranches]);
-
   useEffect(() => {
     void loadBots()
       .then(setBots)
@@ -722,8 +1300,13 @@ export default function App() {
     void loadPeerState()
       .then(setPeerState)
       .catch((e) => setError(String(e)));
+    void loadHosts()
+      .then(setHosts)
+      .catch((e) => setError(String(e)));
+    void loadIntegrations()
+      .then(setIntegrations)
+      .catch((e) => setError(String(e)));
   }, []);
-
   useEffect(() => {
     const pending = onAutomationsChanged((auto) => {
       void loadAutomations()
@@ -736,26 +1319,29 @@ export default function App() {
         void loadBotMemory(activeBot.id)
           .then(setMemoryFacts)
           .catch(() => {});
+        void loadBotItems(activeBot.id)
+          .then(setBotItems)
+          .catch(() => {});
       }
+      void loadBotItemCounts()
+        .then(setItemCounts)
+        .catch(() => {});
     });
     return () => {
       void pending.then((fn) => fn()).catch(() => {});
     };
   }, [activeBot]);
-
   useEffect(() => {
     void loadBotItemCounts()
       .then(setItemCounts)
       .catch(() => {});
   }, [bots]);
-
   useEffect(() => {
     if (!activeBot) return;
     const found = bots.find((b) => b.id === activeBot.id);
     if (!found) setActiveBot(null);
     else if (found !== activeBot) setActiveBot(found);
   }, [bots, activeBot]);
-
   useEffect(() => {
     if (!activeBot) {
       setBotFiles(null);
@@ -796,14 +1382,12 @@ export default function App() {
       cancelled = true;
     };
   }, [activeBot]);
-
   useEffect(() => {
     if (!activeGroup) return;
     const found = groups.find((g) => g.id === activeGroup.id);
     if (!found) setActiveGroup(null);
     else if (found !== activeGroup) setActiveGroup(found);
   }, [groups, activeGroup]);
-
   useEffect(() => {
     if (!activeGroup) {
       setActiveThreadId(null);
@@ -821,7 +1405,6 @@ export default function App() {
       cancelled = true;
     };
   }, [activeGroup]);
-
   useEffect(() => {
     if (!restored.current) return;
     const timer = window.setTimeout(() => {
@@ -830,13 +1413,11 @@ export default function App() {
     }, 400);
     return () => window.clearTimeout(timer);
   }, [workspace, layout, activePaneId]);
-
   useEffect(() => {
     if (!findPane(layout, activePaneId)) {
       setActivePaneId(firstPaneId(layout));
     }
   }, [layout, activePaneId]);
-
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return;
@@ -849,7 +1430,6 @@ export default function App() {
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [workspace]);
-
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || event.altKey) return;
@@ -862,7 +1442,27 @@ export default function App() {
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, []);
-
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key === 'b' && !event.shiftKey) {
+        event.preventDefault();
+        setSidebarVisible((v) => !v);
+      } else if (key === 'b' && event.shiftKey) {
+        event.preventDefault();
+        setRightSidebarVisible((v) => !v);
+      } else if (key === 'j' || key === '`') {
+        event.preventDefault();
+        setBottomVisible((v) => !v);
+      } else if (key === 'k') {
+        event.preventDefault();
+        setCommandOpen((o) => !o);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
   async function pickRepo() {
     try {
       const dir = await open({ directory: true, multiple: false, title: 'Open a git repository' });
@@ -875,7 +1475,6 @@ export default function App() {
       setError(String(e));
     }
   }
-
   async function forgetRepo(repo: string) {
     try {
       const list = await removeRepo(repo);
@@ -885,7 +1484,6 @@ export default function App() {
       setError(String(e));
     }
   }
-
   async function switchBranch(branch: string) {
     if (!workspace) return;
     setBusy(true);
@@ -903,32 +1501,73 @@ export default function App() {
       setBusy(false);
     }
   }
-
+  async function createBranch() {
+    if (!workspace) return;
+    const name = window.prompt('New branch name:', '');
+    if (name === null) return;
+    const branch = name.trim();
+    if (!branch) return;
+    setBusy(true);
+    try {
+      await gitCreateBranch(workspace.wt.path, branch);
+      await refreshBranches(workspace.wt.path);
+      await refresh(workspace.wt.path);
+      const list = await listWorktrees(workspace.wt.path);
+      const updated = list.find((w) => w.path === workspace.wt.path);
+      if (updated) setWorkspace({ repo: workspace.repo, wt: updated });
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function deleteBranchPrompt() {
+    if (!workspace) return;
+    const name = window.prompt('Branch to delete:', '');
+    if (name === null) return;
+    const branch = name.trim();
+    if (!branch) return;
+    setBusy(true);
+    try {
+      await gitDeleteBranch(workspace.wt.path, branch);
+      await refreshBranches(workspace.wt.path);
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   function newTabId(): string {
     return `t${nextTab.current++}`;
   }
-
   function focusTab(paneId: string, tabId: string) {
     setActivePaneId(paneId);
     setLayout((tree) => activateTabInPane(tree, paneId, tabId));
   }
-
   function addToActivePane(tab: Tab) {
     setLayout((tree) => addTab(tree, activePaneId, tab));
   }
-
-  function addBrowserTab() {
+  function addBrowserTab(url = '') {
     if (!workspace) return;
+    let title = 'Browser';
+    if (url) {
+      try {
+        title = new URL(url).host || 'Browser';
+      } catch {
+        title = 'Browser';
+      }
+    }
     addToActivePane({
       id: newTabId(),
       kind: 'browser',
-      title: 'Browser',
+      title,
       cwd: workspace.wt.path,
       worktreeKey: workspace.wt.path,
-      url: '',
+      url,
     });
   }
-
   function setTabUrl(tabId: string, url: string) {
     let title = 'Browser';
     try {
@@ -940,7 +1579,6 @@ export default function App() {
       updateTab(tree, tabId, (t) => (t.kind === 'browser' ? { ...t, url, title } : t)),
     );
   }
-
   function addTerminalTab(startup?: string, title?: string, cwd?: string, initialInput?: string) {
     if (!workspace) return;
     addToActivePane({
@@ -953,7 +1591,16 @@ export default function App() {
       initialInput,
     });
   }
-
+  function addHostTerminal(host: Host, command: string) {
+    addToActivePane({
+      id: newTabId(),
+      kind: 'terminal',
+      title: host.name,
+      cwd: workspace?.wt.path ?? '',
+      worktreeKey: workspace?.wt.path ?? 'ssh',
+      startup: command,
+    });
+  }
   function addBotTerminal(bot: Bot, title: string, prompt: string) {
     addToActivePane({
       id: newTabId(),
@@ -965,7 +1612,6 @@ export default function App() {
       initialInput: prompt,
     });
   }
-
   function splitActive(direction: 'row' | 'column') {
     if (!workspace) return;
     const paneId = `p${nextPane.current++}`;
@@ -982,7 +1628,6 @@ export default function App() {
     setLayout((tree) => splitPane(tree, activePaneId, splitId, newPane, direction));
     setActivePaneId(paneId);
   }
-
   function openWorktree(repo: string, wt: Worktree) {
     setWorkspace({ repo, wt });
     setChangesRefresh((n) => n + 1);
@@ -995,11 +1640,9 @@ export default function App() {
     const title = wt.branch ? (wt.isMain ? `${wt.branch} (main)` : wt.branch) : name;
     addToActivePane({ id: newTabId(), kind: 'terminal', title, cwd: wt.path, worktreeKey: wt.path });
   }
-
   function openEditor(path: string) {
     openEditorAt(path, 1);
   }
-
   function openEditorAt(path: string, line: number) {
     if (!workspace) return;
     const existing = findTabBy(layout, (t) => t.kind === 'editor' && t.path === path);
@@ -1031,7 +1674,6 @@ export default function App() {
     });
     setRevealPath(path);
   }
-
   function openDiff(path: string, staged: boolean) {
     if (!workspace) return;
     const existing = findTabBy(
@@ -1056,11 +1698,9 @@ export default function App() {
       staged,
     });
   }
-
   function setTabDirty(tabId: string, dirty: boolean) {
     setLayout((tree) => updateTab(tree, tabId, (t) => (t.kind === 'editor' ? { ...t, dirty } : t)));
   }
-
   function closeTab(tabId: string) {
     const target = findTabBy(layout, (t) => t.id === tabId);
     if (target?.tab) {
@@ -1071,7 +1711,6 @@ export default function App() {
     }
     setLayout((tree) => removeTab(tree, tabId));
   }
-
   function closeOtherTabsAction(tabId: string) {
     const pane = findTab(layout, tabId)?.paneId;
     if (!pane) return;
@@ -1084,7 +1723,6 @@ export default function App() {
     }
     setLayout((tree) => closeOtherTabs(tree, tabId));
   }
-
   function closeTabsToRightAction(tabId: string) {
     const pane = findTab(layout, tabId)?.paneId;
     if (!pane) return;
@@ -1097,7 +1735,6 @@ export default function App() {
     }
     setLayout((tree) => closeTabsToRight(tree, tabId));
   }
-
   function closeTabsToLeftAction(tabId: string) {
     const pane = findTab(layout, tabId)?.paneId;
     if (!pane) return;
@@ -1110,11 +1747,61 @@ export default function App() {
     }
     setLayout((tree) => closeTabsToLeft(tree, tabId));
   }
-
+  function runPlugin(plugin: Plugin) {
+    if (plugin.kind === 'url') {
+      addBrowserTab(plugin.target);
+      return;
+    }
+    addTerminalTab(plugin.target, plugin.name);
+  }
+  async function openBotHit(botId: string, chatId: string) {
+    const bot = bots.find((b) => b.id === botId);
+    if (!bot) {
+      setError('That bot is gone.');
+      return;
+    }
+    setActiveBot(bot);
+    setChatOpen(true);
+    clearUnread(bot.id);
+    if (chatId) {
+      try {
+        setBotChats(await setActiveBotChat(bot.id, chatId));
+      } catch (e) {
+        setError(String(e));
+      }
+    }
+  }
+  function openGroupHit(groupId: string, threadId: string) {
+    const group = groups.find((g) => g.id === groupId);
+    if (!group) {
+      setError('That room is gone.');
+      return;
+    }
+    setActiveGroup(group);
+    setActiveThreadId(threadId || null);
+  }
+  async function startIssueWorkspace(issue: Issue) {
+    if (!workspace) return;
+    const repo = workspace.repo;
+    const ref = issue.reference.replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    const slug = branchSlug(issue.title).replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '');
+    const branch = `issue-${ref}${slug ? `-${slug}` : ''}`;
+    const path = joinPath(folderOf(repo), `${basename(repo)}-${branchSlug(branch)}`);
+    setBusy(true);
+    try {
+      const created = await createWorktree(repo, path, branch);
+      await refresh(repo);
+      openWorktree(repo, created);
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   function startCreate(repo: string) {
     setDraft({ repo, branch: '', path: joinPath(folderOf(repo), `${basename(repo)}-`) });
   }
-
   function updateDraftBranch(branch: string) {
     if (!draft) return;
     const repoName = basename(draft.repo);
@@ -1125,7 +1812,6 @@ export default function App() {
       path: joinPath(parent, branch.trim() ? `${repoName}-${branchSlug(branch)}` : `${repoName}-`),
     });
   }
-
   async function submitDraft(event: React.FormEvent) {
     event.preventDefault();
     if (!draft || busy || !draft.branch.trim()) return;
@@ -1142,12 +1828,17 @@ export default function App() {
       setBusy(false);
     }
   }
-
   const commands = useMemo<Command[]>(() => {
     if (!workspace) return [];
     const pane = findPane(layout, activePaneId);
     const activeTabId = pane?.activeTabId ?? null;
     return [
+      {
+        id: 'find-chats',
+        title: 'Search all bot chats and rooms',
+        keywords: 'find history session conversation',
+        run: () => setChatsOpen(true),
+      },
       {
         id: 'terminal',
         title: 'New terminal',
@@ -1303,6 +1994,12 @@ export default function App() {
         title: 'Toggle sidebar',
         keywords: 'sidebar panel toggle',
         run: () => setSidebarVisible((v) => !v),
+      },
+      {
+        id: 'toggle-right-sidebar',
+        title: 'Toggle right sidebar',
+        keywords: 'right sidebar panel toggle explorer',
+        run: () => setRightSidebarVisible((v) => !v),
       },
       {
         id: 'settings',
@@ -1503,6 +2200,22 @@ export default function App() {
         },
       },
       {
+        id: 'create-branch',
+        title: 'Create branch',
+        keywords: 'git branch create checkout',
+        run: () => {
+          void createBranch();
+        },
+      },
+      {
+        id: 'delete-branch',
+        title: 'Delete branch',
+        keywords: 'git branch delete remove',
+        run: () => {
+          void deleteBranchPrompt();
+        },
+      },
+      {
         id: 'reopen-closed-tab',
         title: 'Reopen closed tab',
         keywords: 'reopen closed tab undo',
@@ -1534,27 +2247,143 @@ export default function App() {
           setLayout(clearNode(layout));
         },
       },
+      ...plugins.map((plugin) => ({
+        id: `plugin-${plugin.id}`,
+        title: plugin.description ? `${plugin.name} — ${plugin.description}` : plugin.name,
+        keywords: `plugin ${plugin.keywords} ${plugin.kind}`,
+        run: () => runPlugin(plugin),
+      })),
     ];
-  }, [workspace, layout, activePaneId, fontSize, wordWrap, minimap, lineNumbers, autoSave]);
-
+  }, [
+    workspace,
+    layout,
+    activePaneId,
+    fontSize,
+    wordWrap,
+    minimap,
+    lineNumbers,
+    autoSave,
+    plugins,
+  ]);
   const hasTabs = countTabs(layout) > 0;
   const activePane = findPane(layout, activePaneId);
   const activeTabId = activePane?.activeTabId ?? null;
   const activeTab = activeTabId ? findTab(layout, activeTabId)?.tab ?? null : null;
-
   useEffect(() => {
     setCursorPos(null);
   }, [activeTabId]);
-
+  const [activity, setActivity] = useState<'workspace' | 'agents'>(() =>
+    (localStorage.getItem('whale-activity') as 'workspace' | 'agents') || 'workspace',
+  );
+  useEffect(() => {
+    localStorage.setItem('whale-activity', activity);
+  }, [activity]);
   return (
-    <div className="app">
-      {sidebarVisible && (
-      <aside className="sidebar">
-        <div className="brand">Whale</div>
-        <button className="primary open-repo" onClick={pickRepo}>
-          Open repository
+    <div
+      className="app"
+      style={{
+        gridTemplateColumns: `var(--rail-width) ${sidebarVisible ? `${leftWidth}px` : '0px'} minmax(0, 1fr) ${rightSidebarVisible ? `${rightWidth}px` : '0px'}`,
+        gridTemplateRows: bottomVisible ? `36px minmax(0, 1fr) ${bottomHeight}px 24px` : `36px minmax(0, 1fr) 24px`,
+      }}
+    >
+      <header className="titlebar">
+        <div className="tb-left">
+          <span className="tb-logo" title="Whale">
+            <PromptMark size={17} />
+          </span>
+          <span className="tb-name">whale</span>
+          <span className="tb-sep" />
+          <button
+            className={`tb-icon ${sidebarVisible ? 'active' : ''}`}
+            title="Toggle left sidebar (Ctrl+B)"
+            onClick={() => setSidebarVisible((v) => !v)}
+          >
+            <IconPanelLeft size={15} />
+          </button>
+          {workspace && (
+            <span className="tb-path" title={workspace.wt.path}>
+              <span className="tb-repo">{basename(workspace.repo)}</span>
+              <span className="tb-slash">/</span>
+              <span className="tb-branch">
+                <IconBranch size={12} />
+                {workspace.wt.branch ?? basename(workspace.wt.path)}
+              </span>
+            </span>
+          )}
+        </div>
+        <div className="tb-right">
+          <span className={`tb-online ${bots.some((b) => b.enabled) ? 'on' : ''}`}>
+            <span className="dot" />
+            {bots.filter((b) => b.enabled).length} agents
+          </span>
+          <span className="tb-sep" />
+          <button className="tb-icon" title="Search in files (Ctrl+Shift+F)" onClick={() => setSearchFocus((n) => n + 1)}>
+            <IconSearch size={15} />
+          </button>
+          <button className="tb-icon" title="Command palette (Ctrl+Shift+P)" onClick={() => setCommandOpen(true)}>
+            <IconCommand size={15} />
+          </button>
+          <button
+            className={`tb-icon ${rightSidebarVisible ? 'active' : ''}`}
+            title="Toggle right sidebar"
+            onClick={() => setRightSidebarVisible((v) => !v)}
+          >
+            <IconPanelRight size={15} />
+          </button>
+          <button className="tb-icon" title="Settings" onClick={() => setSettingsOpen(true)}>
+            <IconSliders size={15} />
+          </button>
+        </div>
+      </header>
+      <nav className="rail">
+        <button
+          className={`rail-btn ${activity === 'workspace' ? 'active' : ''}`}
+          title="Workspace"
+          onClick={() => {
+            setActivity('workspace');
+            setSidebarVisible(true);
+          }}
+        >
+          <IconLayers size={18} />
         </button>
+        <button
+          className={`rail-btn ${activity === 'agents' ? 'active' : ''}`}
+          title="Agents"
+          onClick={() => {
+            setActivity('agents');
+            setSidebarVisible(true);
+          }}
+        >
+          <IconBot size={18} />
+        </button>
+        <span className="rail-spacer" />
+        <button
+          className="rail-btn"
+          title={
+            unreadTotal > 0
+              ? `${unreadTotal} new repl${unreadTotal === 1 ? 'y' : 'ies'}`
+              : `${bots.filter((b) => b.enabled).length} agents online`
+          }
+          onClick={() => {
+            setActivity('agents');
+            setSidebarVisible(true);
+          }}
+        >
+          <IconBell size={18} />
+          {unreadTotal > 0 && <span className="unread-dot" />}
+        </button>
+      </nav>
+      {sidebarVisible && (
+      <aside className="sidebar left">
+        {activity === 'workspace' && (
+          <>
+            <button className="primary open-repo" onClick={pickRepo}>
+              <IconSearch size={13} /> Open repository
+            </button>
+          </>
+        )}
 
+        {activity === 'workspace' && (
         <div className="section">
           <div className="section-title">Worktrees</div>
           {repos.length === 0 && <p className="hint">No repositories yet. Add a git repository to start.</p>}
@@ -1617,185 +2446,152 @@ export default function App() {
             </section>
           ))}
         </div>
-
-        <div className="section">
-          <div className="section-title">Bots</div>
-          <Bots
-            bots={bots}
-            templates={botTemplates}
-            looks={botLooks}
-            itemCounts={itemCounts}
-            workspacePath={workspace?.wt.path ?? null}
-            activeBotId={activeBot?.id ?? null}
-            onAdd={addBotAction}
-            onUpdate={updateBotAction}
-            onToggle={toggleBotAction}
-            onRemove={removeBotAction}
-            onOpen={(bot) => {
-              setActiveBot(bot);
-              setChatOpen(true);
-            }}
-          />
-        </div>
-
-        <div className="section">
-          <div className="section-title">Groups</div>
-          <Groups
-            groups={groups}
-            bots={bots}
-            peers={peerState?.peers ?? []}
-            activeGroupId={activeGroup?.id ?? null}
-            onAdd={addGroupAction}
-            onUpdate={updateGroupAction}
-            onRemove={removeGroupAction}
-            onOpen={(group) => {
-              setActiveGroup(group);
-              setActiveThreadId(null);
-            }}
-          />
-        </div>
-
-        <div className="section">
-          <div className="section-title">Computers</div>
-          <Peers
-            state={peerState}
-            onAllow={(allow) => {
-              void allowPeersAction(allow);
-            }}
-            onAdd={(name, address, port, token) => {
-              void addPeerAction(name, address, port, token);
-            }}
-            onRemove={(id) => {
-              void removePeerAction(id);
-            }}
-            onPing={pingPeer}
-          />
-        </div>
-
-        <div className="section">
-          <div className="section-title">Automations</div>
-          <Automations
-            automations={automations}
-            bots={bots}
-            onAdd={(name, botId, prompt, everyMinutes, chatId) => {
-              void addAutomationAction(name, botId, prompt, everyMinutes, chatId);
-            }}
-            onUpdate={(id, name, botId, prompt, everyMinutes, chatId) => {
-              void updateAutomationAction(id, name, botId, prompt, everyMinutes, chatId);
-            }}
-            onToggle={(id, enabled) => {
-              void toggleAutomationAction(id, enabled);
-            }}
-            onRemove={(id) => {
-              void removeAutomationAction(id);
-            }}
-            onRunNow={runAutomationAction}
-          />
-        </div>
-
-        {workspace && (
+        )}
+        {activity === 'agents' && (
           <>
             <div className="section">
-              <div className="section-title">
-                Explorer <span className="section-sub">{basename(workspace.wt.path)}</span>
-              </div>
-                             <Explorer root={workspace.wt.path} onOpenFile={openEditor} revealPath={revealPath} />
-            </div>
-            <div className="section">
-              <div className="section-title">Search</div>
-              <SearchPanel
-                worktree={workspace.wt.path}
-                focusSignal={searchFocus}
-                initialQuery={searchQuery}
-                onOpenHit={(path, line) => openEditorAt(path, line)}
-              />
-            </div>
-            <div className="section">
-              <div className="section-title">Changes</div>
-              <Changes
-                worktree={workspace.wt.path}
-                isGit={workspace.wt.isGit}
-                refreshSignal={changesRefresh}
-                onOpenDiff={openDiff}
-                onOpenFile={openEditor}
+              <div className="section-title">Agents</div>
+              <AgentsSidebar
+                bots={bots}
+                itemCounts={itemCounts}
+                templates={botTemplates}
+                looks={botLooks}
+                activeBotId={activeBot?.id ?? null}
+                onAdd={addBotAction}
+                onUpdate={updateBotAction}
+                onToggle={toggleBotAction}
+                onRemove={removeBotAction}
+                onOpen={(bot) => {
+                  setActiveBot(bot);
+                  setChatOpen(true);
+                  clearUnread(bot.id);
+                }}
+                onRunTask={(task) => addTerminalTab(task.command, task.name, workspace?.wt.path)}
+                automations={automations}
+                unread={unread}
+                hosts={hosts}
+                onAddHost={addHostAction}
+                onUpdateHost={updateHostAction}
+                onRemoveHost={removeHostAction}
+                onConnectHost={(host) => void connectHostAction(host)}
+                onAddAutomation={addAutomationAction}
+                onToggleAutomation={toggleAutomationAction}
+                onRemoveAutomation={removeAutomationAction}
+                onRunAutomation={runAutomationAction}
+              onOpenGroup={(group) => { setActiveGroup(group); setActiveThreadId(null); }}
+              groups={groups}
               />
             </div>
           </>
         )}
+        <div
+          className="resize-handle resize-handle-v"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            const startX = e.clientX;
+            const startW = leftWidth;
+            function onMove(ev: MouseEvent) {
+              setLeftWidth(Math.min(420, Math.max(180, startW + (ev.clientX - startX))));
+            }
+            function onUp() {
+              window.removeEventListener('mousemove', onMove);
+              window.removeEventListener('mouseup', onUp);
+            }
+            window.addEventListener('mousemove', onMove);
+            window.addEventListener('mouseup', onUp);
+          }}
+        />
             </aside>
       )}
       <main className="main">
         <div className="toolbar">
-          <span className="toolbar-title" title={workspace?.wt.path}>
-            {workspace ? workspace.wt.branch ?? basename(workspace.wt.path) : 'No worktree selected'}
-          </span>
-          {workspace && branches.length > 0 && (
-            <select
-              value={branches.find((b) => b.current)?.name ?? ''}
-              onChange={(e) => switchBranch(e.target.value)}
-              disabled={busy}
-              style={{ background: 'var(--bg-raised)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 6, padding: '4px 8px' }}
-            >
-              {branches.map((b) => (
-                <option key={b.name} value={b.name}>
-                  {b.name}{b.current ? ' (current)' : ''}
-                </option>
-              ))}
-            </select>
-          )}
+          <div className="toolbar-branch">
+            <span className="prompt-mark">❯</span>
+            {workspace && branches.length > 0 ? (
+              <select
+                className="branch-select"
+                value={branches.find((b) => b.current)?.name ?? ''}
+                onChange={(e) => switchBranch(e.target.value)}
+                disabled={busy}
+              >
+                {branches.map((b) => (
+                  <option key={b.name} value={b.name}>
+                    {b.name}{b.current ? ' (current)' : ''}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="toolbar-title" title={workspace?.wt.path}>
+                {workspace ? workspace.wt.branch ?? basename(workspace.wt.path) : 'no worktree selected'}
+              </span>
+            )}
+            {workspace && branches.length > 0 && (
+              <span className="toolbar-branch-actions">
+                <button className="icon" disabled={busy} title="Create branch" onClick={() => void createBranch()}>
+                  +
+                </button>
+                <button className="icon" disabled={busy} title="Delete branch" onClick={() => void deleteBranchPrompt()}>
+                  ×
+                </button>
+              </span>
+            )}
+          </div>
           <div className="toolbar-actions">
-            <button title="Command palette (Ctrl+Shift+P)" onClick={() => setCommandOpen(true)}>
-              Commands
+            <button className="cmd-btn" disabled={!workspace} title="Quick open (Ctrl+P)" onClick={() => setQuickOpen(true)}>
+              <IconSearch size={13} /> open
+            </button>
+            <button className="cmd-btn" title="Command palette (Ctrl+Shift+P)" onClick={() => setCommandOpen(true)}>
+              <IconCommand size={13} /> cmd
             </button>
             <span className="toolbar-sep" />
-            <button disabled={!workspace} title="Quick open (Ctrl+P)" onClick={() => setQuickOpen(true)}>
-              Open file…
+            <button className="cmd-btn icon-only" disabled={!workspace} title="Split side by side" onClick={() => splitActive('row')}>
+              <IconSplitRow size={14} />
+            </button>
+            <button className="cmd-btn icon-only" disabled={!workspace} title="Split stacked" onClick={() => splitActive('column')}>
+              <IconSplitColumn size={14} />
             </button>
             <span className="toolbar-sep" />
-            <button disabled={!workspace} title="Split side by side" onClick={() => splitActive('row')}>
-              Split →
-            </button>
-            <button disabled={!workspace} title="Split stacked" onClick={() => splitActive('column')}>
-              Split ↓
-            </button>
-            <span className="toolbar-sep" />
-            <button disabled={!workspace} onClick={() => addTerminalTab(undefined, 'Terminal')}>
-              Terminal
+            <button className="cmd-btn" disabled={!workspace} title="New terminal" onClick={() => addTerminalTab(undefined, 'Terminal')}>
+              <IconTerminal size={13} /> terminal
             </button>
             {AGENTS.map((agent) => (
-              <button key={agent.id} disabled={!workspace} onClick={() => addTerminalTab(agent.command, agent.label)}>
-                {agent.label}
+              <button key={agent.id} className="cmd-btn" disabled={!workspace} onClick={() => addTerminalTab(agent.command, agent.label)}>
+                {agent.label.toLowerCase()}
               </button>
             ))}
-            <span className="toolbar-sep" />
-            <button disabled={!workspace} title="Open a browser pane" onClick={addBrowserTab}>
-              Browser
+            <button className="cmd-btn" disabled={!workspace} title="Open a browser pane" onClick={() => addBrowserTab()}>
+              <IconGlobe size={13} /> browser
             </button>
-            <button disabled={!workspace} title="Open agent chat" onClick={() => { setActiveBot(null); setChatOpen(true); }}>
-              Chat
-            </button>
-            <span className="toolbar-sep" />
-            <button disabled={!workspace} title="Commit history" onClick={() => { setLogPath(null); setLogOpen(true); }}>
-              Log
+            <button className="cmd-btn" disabled={!workspace} title="Open agent chat" onClick={() => { setActiveBot(null); setChatOpen(true); }}>
+              <IconChat size={13} /> chat
             </button>
             <span className="toolbar-sep" />
-            <button title="Settings" onClick={() => setSettingsOpen(true)}>
-              ⚙
+            <button className="cmd-btn" title="Search all bot chats and rooms" onClick={() => setChatsOpen(true)}>
+              <IconSearch size={13} /> find
+            </button>
+            <button className="cmd-btn" title="GitHub and Linear issues" onClick={() => setIssuesOpen(true)}>
+              <IconListChecks size={13} /> issues
+            </button>
+            <button className="cmd-btn" disabled={!workspace} title="Commit history" onClick={() => { setLogPath(null); setLogOpen(true); }}>
+              log
             </button>
           </div>
         </div>
-
         {error && (
           <div className="error" title="Click to dismiss" onClick={() => setError(null)}>
             {error}
           </div>
         )}
-
         <div className="panes">
           {!hasTabs ? (
             <div className="empty">
-              <h1>Whale</h1>
-              <p>Open a repository. Pick a worktree to start a terminal.</p>
+              <span className="empty-mark">
+                <PromptMark size={30} />
+              </span>
+              <h1>whale</h1>
+              <p>
+                <span className="prompt-mark">❯</span> open a repository, pick a worktree to start
+              </p>
             </div>
           ) : (
             <PanesView
@@ -1851,26 +2647,210 @@ export default function App() {
             />
           )}
         </div>
-        <div className="statusbar" style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '2px 10px', fontSize: 11, color: 'var(--text-dim)', borderTop: '1px solid var(--border)', background: 'var(--bg-raised)' }}>
-          {activeTab?.kind === 'editor' && cursorPos && (
-            <span>Ln {cursorPos.line}, Col {cursorPos.column}</span>
-          )}
-          {activeTab?.kind === 'editor' && (
-            <span>{languageFor(activeTab.path)}</span>
-          )}
-          {activeTab?.kind === 'editor' && (
-            <span>UTF-8</span>
-          )}
-          {activeTab?.kind === 'editor' && activeTab.dirty && (
-            <span style={{ color: 'var(--warn, #e2b340)' }}>● Modified</span>
-          )}
-          {activeTab?.kind === 'editor' && autoSave && (
-            <span>Auto-save on</span>
-          )}
-          {!activeTab && <span>Ready</span>}
-        </div>
       </main>
-
+      <footer className="statusbar">
+        <div className="status-left">
+          {workspace ? (
+            <span className="status-chip" title={workspace.wt.path}>
+              <IconBranch size={11} />
+              {workspace.wt.branch ?? basename(workspace.wt.path)}
+            </span>
+          ) : (
+            <span className="status-chip dim">no workspace</span>
+          )}
+          <span className={`status-chip ${bots.some((b) => b.enabled) ? 'ok' : 'dim'}`}>
+            <span className="dot" />
+            {bots.filter((b) => b.enabled).length} agents
+          </span>
+          {activeTab?.kind === 'editor' && cursorPos && (
+            <span className="status-chip dim">
+              {cursorPos.line}:{cursorPos.column}
+            </span>
+          )}
+          {activeTab?.kind === 'editor' && <span className="status-chip dim">{languageFor(activeTab.path)}</span>}
+          {activeTab?.kind === 'editor' && <span className="status-chip dim">utf-8</span>}
+          {activeTab?.kind === 'editor' && activeTab.dirty && (
+            <span className="status-chip warn">● modified</span>
+          )}
+          {activeTab?.kind === 'editor' && autoSave && <span className="status-chip dim">auto-save</span>}
+          {!activeTab && <span className="status-chip dim">ready</span>}
+        </div>
+        <div className="status-right">
+          <span className="status-chip dim">Ctrl+P open</span>
+          <span className="status-chip dim">Ctrl+Shift+P cmd</span>
+        </div>
+      </footer>
+      {bottomVisible && (
+        <section className="bottom-panel">
+          <div
+            className="resize-handle resize-handle-h"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              const startY = e.clientY;
+              const startH = bottomHeight;
+              function onMove(ev: MouseEvent) {
+                setBottomHeight(Math.min(400, Math.max(120, startH - (ev.clientY - startY))));
+              }
+              function onUp() {
+                window.removeEventListener('mousemove', onMove);
+                window.removeEventListener('mouseup', onUp);
+              }
+              window.addEventListener('mousemove', onMove);
+              window.addEventListener('mouseup', onUp);
+            }}
+          />
+          <div className="bottom-tabs">
+            {(['terminal', 'output', 'problems', 'git'] as const).map((t) => (
+              <button
+                key={t}
+                className={`bottom-tab ${bottomTab === t ? 'active' : ''}`}
+                onClick={() => setBottomTab(t)}
+              >
+                {t}
+              </button>
+            ))}
+            <span style={{ flex: 1 }} />
+            <button className="icon" title="Close bottom panel" onClick={() => setBottomVisible(false)}>
+              ×
+            </button>
+          </div>
+          <div className="bottom-body">
+            {bottomTab === 'terminal' &&
+              (workspace ? (
+                <TerminalView id="bottom-term" cwd={workspace.wt.path} active={true} fontSize={termFontSize} />
+              ) : (
+                <div className="pane-empty">Open a repository to use the terminal.</div>
+              ))}
+            {bottomTab === 'output' && <div className="pane-empty">No output yet.</div>}
+            {bottomTab === 'problems' && <div className="pane-empty">No problems detected.</div>}
+            {bottomTab === 'git' &&
+              (workspace ? (
+                <Changes
+                  worktree={workspace.wt.path}
+                  isGit={workspace.wt.isGit}
+                  refreshSignal={changesRefresh}
+                  onOpenDiff={openDiff}
+                  onOpenFile={openEditor}
+                />
+              ) : (
+                <div className="pane-empty">Open a repository.</div>
+              ))}
+          </div>
+        </section>
+      )}
+      {rightSidebarVisible && (
+        <aside className="sidebar right">
+          {workspace ? (
+            <>
+              <div className="right-tabs">
+                {(['explorer', 'search', 'changes', 'tasks', 'context', 'agent', 'ports'] as const).map((t) => (
+                  <button
+                    key={t}
+                    className={`right-tab ${rightTab === t ? 'active' : ''}`}
+                    onClick={() => setRightTab(t)}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+              {rightTab === 'explorer' && (
+                <div className="section">
+                  <div className="section-title">
+                    Explorer <span className="section-sub">{basename(workspace.wt.path)}</span>
+                  </div>
+                  <Explorer root={workspace.wt.path} onOpenFile={openEditor} revealPath={revealPath} />
+                </div>
+              )}
+              {rightTab === 'search' && (
+                <div className="section">
+                  <div className="section-title">Search</div>
+                  <SearchPanel
+                    worktree={workspace.wt.path}
+                    focusSignal={searchFocus}
+                    initialQuery={searchQuery}
+                    onOpenHit={(path, line) => openEditorAt(path, line)}
+                  />
+                </div>
+              )}
+              {rightTab === 'changes' && (
+                <div className="section">
+                  <div className="section-title">Changes</div>
+                  <Changes
+                    worktree={workspace.wt.path}
+                    isGit={workspace.wt.isGit}
+                    refreshSignal={changesRefresh}
+                    onOpenDiff={openDiff}
+                    onOpenFile={openEditor}
+                  />
+                </div>
+              )}
+              {rightTab === 'tasks' && (
+                <div className="section">
+                  <div className="section-title">Tasks</div>
+                  <Tasks
+                    worktree={workspace.wt.path}
+                    onRun={(task) => addTerminalTab(task.command, task.name, workspace.wt.path)}
+                  />
+                </div>
+              )}
+              {rightTab === 'context' && (
+                <div className="section">
+                  <div className="section-title">Context</div>
+                  <div className="panel-muted">Project: {basename(workspace.repo)}</div>
+                  <div className="panel-muted">Worktree: {workspace.wt.path}</div>
+                  <div className="panel-muted">Branch: {workspace.wt.branch ?? 'detached'}</div>
+                </div>
+              )}
+              {rightTab === 'ports' && (
+                <div className="section">
+                  <div className="section-title">Ports</div>
+                  <Ports onOpen={(url) => addBrowserTab(url)} />
+                </div>
+              )}
+              {rightTab === 'agent' && (
+                <div className="section">
+                  <div className="section-title">Agent details</div>
+                  {activeBot ? (
+                    <>
+                      <div className="panel-muted">Name: {activeBot.name}</div>
+                      <div className="panel-muted">Agent: {activeBot.agent}</div>
+                      <div className="panel-muted">Project: {activeBot.project || activeBot.folder}</div>
+                      <div className="panel-muted">Status: {activeBot.enabled ? 'running' : 'paused'}</div>
+                    </>
+                  ) : (
+                    <div className="panel-muted">Select a bot to see details.</div>
+                  )}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <p className="hint">Open a repository to see explorer, search, changes and tasks.</p>
+              <div className="section">
+                <div className="section-title">Ports</div>
+                <Ports onOpen={(url) => addBrowserTab(url)} />
+              </div>
+            </>
+          )}
+        <div
+          className="resize-handle resize-handle-v resize-handle-left"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            const startX = e.clientX;
+            const startW = rightWidth;
+            function onMove(ev: MouseEvent) {
+              setRightWidth(Math.min(420, Math.max(180, startW - (ev.clientX - startX))));
+            }
+            function onUp() {
+              window.removeEventListener('mousemove', onMove);
+              window.removeEventListener('mouseup', onUp);
+            }
+            window.addEventListener('mousemove', onMove);
+            window.addEventListener('mouseup', onUp);
+          }}
+        />
+        </aside>
+      )}
       {quickOpen && workspace && (
         <QuickOpen
           worktree={workspace.wt.path}
@@ -1881,7 +2861,6 @@ export default function App() {
           onClose={() => setQuickOpen(false)}
         />
       )}
-
       {commandOpen && <CommandPalette commands={commands} onClose={() => setCommandOpen(false)} />}
       {settingsOpen && (
         <Settings
@@ -1889,7 +2868,34 @@ export default function App() {
           termFontSize={termFontSize}
           onFontSize={setFontSize}
           onTermFontSize={setTermFontSize}
+          notifyEnabled={notifyEnabled}
+          onNotifyEnabled={setNotifyEnabled}
+          integrations={integrations}
+          onSaveIntegrations={(githubToken, githubRepo, linearKey) => {
+            void saveIntegrations(githubToken, githubRepo, linearKey)
+              .then(setIntegrations)
+              .catch((e) => setError(String(e)));
+          }}
+          onPluginsChange={setPlugins}
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+      {chatsOpen && (
+        <SessionSearch
+          onOpenBot={(botId, chatId) => void openBotHit(botId, chatId)}
+          onOpenGroup={openGroupHit}
+          onClose={() => setChatsOpen(false)}
+        />
+      )}
+      {issuesOpen && (
+        <Issues
+          repoPath={workspace?.wt.path ?? null}
+          canStart={Boolean(workspace)}
+          onStart={(issue) => {
+            setIssuesOpen(false);
+            void startIssueWorkspace(issue);
+          }}
+          onClose={() => setIssuesOpen(false)}
         />
       )}
       {(logOpen || logPath) && workspace && (

@@ -288,6 +288,31 @@ pub fn checkout_branch(repo: &str, branch: &str) -> Result<(), String> {
     run_git(repo, &["checkout", branch]).map(|_| ())
 }
 
+pub fn create_branch(repo: &str, branch: &str) -> Result<(), String> {
+    let branch = branch.trim();
+    if branch.is_empty() || branch.starts_with('-') {
+        return Err("branch name is empty or invalid".to_string());
+    }
+    run_git(repo, &["check-ref-format", "--branch", branch])
+        .map_err(|_| format!("invalid branch name: {branch}"))?;
+    run_git(repo, &["checkout", "-b", branch]).map(|_| ())
+}
+
+pub fn delete_branch(repo: &str, branch: &str) -> Result<(), String> {
+    let branch = branch.trim();
+    if branch.is_empty() || branch.starts_with('-') {
+        return Err("branch name is empty or invalid".to_string());
+    }
+    let current = run_git(repo, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if branch == current {
+        return Err("cannot delete the current branch".to_string());
+    }
+    run_git(repo, &["branch", "-D", branch]).map(|_| ())
+}
+
 pub fn stash(repo: &str) -> Result<(), String> {
     run_git(repo, &["stash", "push", "-m", "Whale stash"]).map(|_| ())
 }
@@ -516,6 +541,32 @@ mod tests {
         assert!(list.iter().all(|f| f.path != "old-name.ts"));
         assert_eq!(find("conflict.ts", false).unwrap().status, "conflicted");
         assert_eq!(list.len(), 7);
+    }
+
+    #[test]
+    fn creates_and_deletes_branch() {
+        let base = std::env::temp_dir().join(format!("whale-v1-branch-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-b", "main"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["commit", "--allow-empty", "-m", "init"]);
+        let repo_str = repo.to_string_lossy().to_string();
+        create_branch(&repo_str, "feature/x").unwrap();
+        let current = run_git(&repo_str, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap();
+        assert_eq!(current.trim(), "feature/x");
+        checkout_branch(&repo_str, "main").unwrap();
+        assert!(delete_branch(&repo_str, "missing").is_err());
+        assert!(delete_branch(&repo_str, "feature/x").is_ok());
+        assert!(list_branches(&repo_str).unwrap().iter().all(|b| b.name != "feature/x"));
+        assert!(delete_branch(&repo_str, "main").is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

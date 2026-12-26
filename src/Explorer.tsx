@@ -218,6 +218,12 @@ export function Explorer({ root, onOpenFile, revealPath }: ExplorerProps) {
               className={`tree-row ${entry.isDir ? 'dir' : 'file'}`}
               style={{ paddingLeft: 8 + depth * 12 }}
               title={entry.path}
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.setData('text/plain', entry.path);
+                e.dataTransfer.setData('application/x-whale-path', entry.path);
+                e.dataTransfer.effectAllowed = 'copy';
+              }}
               onClick={() => (entry.isDir ? toggleDir(entry.path) : onOpenFile(entry.path))}
             >
               <span className="tree-icon">{entry.isDir ? (expanded[entry.path] ? '▾' : '▸') : '·'}</span>
